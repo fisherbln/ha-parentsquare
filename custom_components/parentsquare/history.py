@@ -37,7 +37,9 @@ class NoticeTracker:
     Keys come from ``notice_key`` and are stored as ``notice_keys``. Versions
     up to 0.5.0 stored per-school IDs as ``notice_ids``; those are ignored, and
     the first update without ``notice_keys`` is a silent baseline, so notices
-    that already existed before an upgrade are not reported again.
+    that already existed before an upgrade are not reported again. The baseline
+    stays open until a poll reads every school, so a school that failed to load
+    cannot make its existing notices look new later.
     """
 
     def __init__(self, keys: Iterable[str] = (), *, baseline_complete: bool = False) -> None:
@@ -64,12 +66,17 @@ class NoticeTracker:
             "notice_key_baseline_complete": self.baseline_complete,
         }
 
-    def update(self, notices: Sequence[Notice]) -> list[Notice]:
-        """Record ``notices`` (already merged) and return those not seen before."""
+    def update(self, notices: Sequence[Notice], *, complete: bool = True) -> list[Notice]:
+        """Record ``notices`` (already merged) and return those not seen before.
+
+        ``complete`` says whether every school's notices were read in this poll.
+        Until the baseline is complete nothing is reported, and it completes only
+        after a complete poll.
+        """
         keys = [notice_key(notice) for notice in notices]
         if not self.baseline_complete:
             self._history.add(keys)
-            self.baseline_complete = True
+            self.baseline_complete = complete
             return []
         new_keys = set(self._history.add(keys))
         return [notice for notice, key in zip(notices, keys, strict=True) if key in new_keys]

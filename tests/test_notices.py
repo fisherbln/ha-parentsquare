@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from parentsquare import School
 
-from custom_components.parentsquare.coordinator import ParentSquareData
+from custom_components.parentsquare.coordinator import ParentSquareCoordinator, ParentSquareData
 from custom_components.parentsquare.event import ParentSquareAlertEvent
 from custom_components.parentsquare.history import NoticeTracker
 from custom_components.parentsquare.parsers import Notice, notice_key, parse_notices
@@ -56,13 +57,18 @@ def _parse(html: str, school: School) -> list[Notice]:
     )
 
 
-def _poll(tracker: NoticeTracker, *pages: tuple[str, School]) -> tuple[list[Notice], list[Notice]]:
-    """Mimic one coordinator update: parse each school, merge, then track."""
+def _poll(
+    tracker: NoticeTracker, *pages: tuple[str, School], complete: bool = True
+) -> tuple[list[Notice], list[Notice]]:
+    """Mimic one coordinator update: parse each school, merge, then track.
+
+    ``complete=False`` means some other school's page failed in this poll.
+    """
     parsed: list[Notice] = []
     for html, school in pages:
         parsed.extend(_parse(html, school))
     notices = merge_notices(parsed)
-    return notices, tracker.update(notices)
+    return notices, tracker.update(notices, complete=complete)
 
 
 def _fired_alerts(new_notices: list[Notice]) -> list[dict[str, Any]]:
@@ -218,3 +224,74 @@ def test_tracker_ignores_malformed_stored_keys() -> None:
     )
     assert tracker.keys == ["alert_x"]
     assert tracker.baseline_complete is True
+
+
+def test_baseline_waits_for_a_poll_that_reads_every_school() -> None:
+    tracker = NoticeTracker()
+    old_b_only = _alert_box("Book Fair Moved", "Friday, Dec 11 at 3:00 PM")
+
+    # First poll: school B's notices page failed, so only school A was read.
+    _, first = _poll(tracker, (_SNOW_DAY, _SCHOOL_A), complete=False)
+    assert _fired_alerts(first) == []
+    assert tracker.baseline_complete is False
+
+    # Second poll reads both schools: B's older alert is not news.
+    _, second = _poll(tracker, (_SNOW_DAY, _SCHOOL_A), (_page(_SNOW_DAY, old_b_only), _SCHOOL_B))
+    assert _fired_alerts(second) == []
+    assert tracker.baseline_complete is True
+
+    closing = _alert_box("Early Dismissal", "Monday, Dec 14 at 11:00 AM")
+    _, third = _poll(
+        tracker,
+        (_page(_SNOW_DAY, closing), _SCHOOL_A),
+        (_page(_SNOW_DAY, old_b_only, closing), _SCHOOL_B),
+    )
+    fired = _fired_alerts(third)
+    assert [payload["title"] for payload in fired] == ["Early Dismissal"]
+    assert fired[0]["school_ids"] == [111, 222]
+
+
+def test_baseline_waits_when_every_school_failed() -> None:
+    tracker = NoticeTracker.from_store({"notice_ids": ["old"], "notice_baseline_complete": True})
+
+    _, first = _poll(tracker, complete=False)
+    assert first == []
+    assert tracker.baseline_complete is False
+
+    _, second = _poll(tracker, (_SNOW_DAY, _SCHOOL_A), (_SNOW_DAY, _SCHOOL_B))
+    assert _fired_alerts(second) == []
+    assert tracker.baseline_complete is True
+
+
+def test_partial_poll_after_baseline_still_reports_new_alerts() -> None:
+    tracker = NoticeTracker()
+    _poll(tracker, (_SNOW_DAY, _SCHOOL_A), (_SNOW_DAY, _SCHOOL_B))
+
+    closing = _alert_box("Early Dismissal", "Monday, Dec 14 at 11:00 AM")
+    _, new = _poll(tracker, (_page(_SNOW_DAY, closing), _SCHOOL_A), complete=False)
+    assert [payload["title"] for payload in _fired_alerts(new)] == ["Early Dismissal"]
+
+
+def test_fetch_notices_reports_whether_every_school_was_read() -> None:
+    async def fetch(school: School, **kwargs: Any) -> list[Notice]:
+        if school.id == 222:
+            raise RuntimeError("synthetic failure")
+        if school.id == 333:
+            return []
+        return _parse(_SNOW_DAY, school)
+
+    fake = SimpleNamespace(client=SimpleNamespace(fetch_notices=fetch))
+
+    def run(schools: list[School]) -> tuple[list[Notice], bool]:
+        return asyncio.run(ParentSquareCoordinator._async_fetch_notices(fake, schools))  # type: ignore[arg-type]
+
+    empty_school = School(333, "Example High")
+    notices, complete = run([_SCHOOL_A, empty_school])
+    assert complete is True
+    assert [notice.school_ids for notice in notices] == [(111,)]
+
+    notices, complete = run([_SCHOOL_A, _SCHOOL_B])
+    assert complete is False
+    assert len(notices) == 1
+
+    assert run([]) == ([], True)

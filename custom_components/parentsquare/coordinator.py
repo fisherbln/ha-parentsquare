@@ -176,12 +176,15 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
         self._groups_fetched_at = now
         return discovered_groups
 
-    async def _async_fetch_notices(self, schools: list[School]) -> list[Notice]:
+    async def _async_fetch_notices(self, schools: list[School]) -> tuple[list[Notice], bool]:
         """Fetch alerts and document notices across selected schools.
 
         The same notice posted to several schools is merged into one record.
+        Also returns whether every school's notices page was read (True when no
+        schools are selected).
         """
         notices: list[Notice] = []
+        complete = True
         now = dt_util.now()
         tz = dt_util.get_default_time_zone()
         for school in schools:
@@ -195,8 +198,9 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
                     school.id,
                     exc_info=True,
                 )
+                complete = False
                 continue
-        return merge_notices(notices)
+        return merge_notices(notices), complete
 
     async def _async_update_data(self) -> ParentSquareData:
         try:
@@ -204,7 +208,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
             schools = selected_schools(account.schools, self.entry.options)
             posts = await self.client.fetch_all_posts(schools)
             events = await self.client.fetch_all_calendar_events(schools)
-            notices = await self._async_fetch_notices(schools)
+            notices, notices_complete = await self._async_fetch_notices(schools)
 
             selected_group_posts: list[Post] = []
             discovered_groups = await self._async_discover_groups(schools, account.students)
@@ -253,7 +257,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
             new_ids = set(self._history.add(post_ids))
             new_posts = [post for post in posts if post.id in new_ids]
 
-        new_notices = self._notices.update(notices)
+        new_notices = self._notices.update(notices, complete=notices_complete)
 
         await self._store.async_save(
             {
