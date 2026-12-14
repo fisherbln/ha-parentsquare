@@ -9,7 +9,6 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 from parentsquare import (
     AccessDeniedError,
-    AsyncParentSquareClient,
     AuthenticationError,
     MFARequired,
     RateLimitError,
@@ -23,6 +22,7 @@ from .const import (
     CONF_SCHOOL_IDS,
     DOMAIN,
 )
+from .api import ParentSquareClient
 from .selection import group_key
 
 LOGGER = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     def __init__(self) -> None:
-        self._client: AsyncParentSquareClient | None = None
+        self._client: ParentSquareClient | None = None
         self._credentials: dict[str, str] = {}
         self._reauth_entry = None
         self._mfa_hint = ""
@@ -66,7 +66,7 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(username.casefold())
                 self._abort_if_unique_id_configured()
             self._credentials = {"username": username, "password": password}
-            self._client = AsyncParentSquareClient(username, password)
+            self._client = ParentSquareClient(username, password)
             try:
                 await self._client.ensure_authenticated()
             except MFARequired as err:
@@ -236,7 +236,7 @@ class ParentSquareOptionsFlow(config_entries.OptionsFlowWithReload):
         )
 
     async def _discover_sources(self) -> None:
-        client = AsyncParentSquareClient(
+        client = ParentSquareClient(
             self.config_entry.data["username"], self.config_entry.data["password"]
         )
         try:

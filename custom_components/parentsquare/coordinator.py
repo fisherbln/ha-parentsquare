@@ -14,7 +14,6 @@ from homeassistant.helpers.update_coordinator import (
 )
 from parentsquare import (
     AccessDeniedError,
-    AsyncParentSquareClient,
     AuthenticationError,
     CalendarEvent,
     Group,
@@ -32,6 +31,7 @@ from .const import (
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
 )
+from .api import ParentSquareClient
 from .history import PostHistory
 from .selection import merge_posts, selected_groups, selected_schools
 
@@ -53,7 +53,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.entry = entry
-        self.client = AsyncParentSquareClient(entry.data["username"], entry.data["password"])
+        self.client = ParentSquareClient(entry.data["username"], entry.data["password"])
         self._store = Store(
             hass,
             STORAGE_VERSION,
