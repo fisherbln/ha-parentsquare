@@ -10,3 +10,6 @@ build/
 .coverage
 coverage.xml
 artifacts/
+
+# Personal agent context (never commit)
+.agents/rules/personal.md
