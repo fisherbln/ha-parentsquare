@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from datetime import datetime, tzinfo
 from typing import Any
 from urllib.parse import urlparse
 
@@ -232,12 +233,24 @@ class ParentSquareClient(AsyncParentSquareClient):
                 break
         return results
 
-    async def fetch_notices(self, school: School | int) -> list[Notice]:
-        """Fetch alerts and secure document notices for a school."""
+    async def fetch_notices(
+        self,
+        school: School | int,
+        *,
+        tz: tzinfo | None = None,
+        now: datetime | None = None,
+    ) -> list[Notice]:
+        """Fetch alerts and secure document notices for a school.
+
+        ``tz`` is the timezone of the page's local display dates; ``now`` helps
+        infer the year of dates shown without one.
+        """
         school_obj = school if isinstance(school, School) else School(school, f"School {school}")
         response = await self._authenticated_get(f"/schools/{school_obj.id}/notices")
         return parse_notices(
             response.text,
             base_url=self.base_url,
             school=school_obj,
+            tz=tz,
+            now=now,
         )

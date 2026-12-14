@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin
 
@@ -15,6 +15,37 @@ from parentsquare import Post, School
 _IGNORED_LINK_LABELS = frozenset({"read more", "comment", "appreciate", "print", "download"})
 _READ_MORE_RE = re.compile(r"\s*Read More\s*$", re.IGNORECASE)
 _NOTICE_PREFIX_RE = re.compile(r"^(Alert|Document):\s*", re.IGNORECASE)
+
+_MONTHS = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_TIME_PATTERN = (
+    r"(?:,?\s+(?:at\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap])\.?m\.?)?"
+)
+# "Monday, Dec 14 at 5:10 AM", "Dec 14, 2026 at 5:10 AM", "December 14 5:10 pm", "Dec 10, 2026"
+_DISPLAY_DATE_RE = re.compile(
+    r"^(?:(?P<weekday>[a-z]+)\.?,?\s+)?(?P<month>[a-z]+)\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:,?\s+(?P<year>\d{4}))?" + _TIME_PATTERN + r"$",
+    re.IGNORECASE,
+)
+# "Today at 5:10 AM", "Yesterday at 5:10 AM"
+_RELATIVE_DATE_RE = re.compile(
+    r"^(?P<relative>today|yesterday)" + _TIME_PATTERN + r"$", re.IGNORECASE
+)
+# Display dates without a year may be at most this far ahead of "now".
+_FUTURE_TOLERANCE = timedelta(days=1, hours=12)
 
 
 def _parse_datetime(value: str | None) -> datetime | None:
@@ -38,6 +69,101 @@ def _parse_datetime(value: str | None) -> datetime | None:
     return parsed
 
 
+def _name_index(value: str | None, names: tuple[str, ...]) -> int | None:
+    """Return the index of a full or abbreviated (3+ letters) month/weekday name."""
+    if not value:
+        return None
+    word = value.casefold()
+    if len(word) < 3:
+        return None
+    for index, name in enumerate(names):
+        if name.startswith(word):
+            return index
+    return None
+
+
+def _wall_time(match: re.Match[str]) -> tuple[int, int] | None:
+    """Return (hour, minute) from a 12-hour time group, (0, 0) when absent."""
+    if match.group("hour") is None:
+        return (0, 0)
+    hour = int(match.group("hour"))
+    minute = int(match.group("minute") or 0)
+    if not 1 <= hour <= 12 or minute > 59:
+        return None
+    if match.group("ampm").casefold() == "p":
+        hour = hour % 12 + 12
+    else:
+        hour %= 12
+    return hour, minute
+
+
+def _parse_display_datetime(
+    value: str, *, tz: tzinfo, now: datetime | None = None
+) -> datetime | None:
+    """Parse ParentSquare's local display dates such as ``Monday, Dec 14 at 5:10 AM``.
+
+    The text is a wall-clock time in ``tz``. A missing year is inferred so the
+    result is in the past (or at most about a day ahead of ``now``); a weekday,
+    when present, picks the year it matches.
+    """
+    raw = " ".join(value.split())
+    local_now = (now or datetime.now(tz)).astimezone(tz)
+
+    relative = _RELATIVE_DATE_RE.match(raw)
+    if relative:
+        wall = _wall_time(relative)
+        if wall is None:
+            return None
+        day = local_now.date()
+        if relative.group("relative").casefold() == "yesterday":
+            day -= timedelta(days=1)
+        return datetime(day.year, day.month, day.day, *wall, tzinfo=tz)
+
+    match = _DISPLAY_DATE_RE.match(raw)
+    if not match:
+        return None
+    month = _name_index(match.group("month"), _MONTHS)
+    weekday = _name_index(match.group("weekday"), _WEEKDAYS)
+    wall = _wall_time(match)
+    if month is None or wall is None or (match.group("weekday") and weekday is None):
+        return None
+    day = int(match.group("day"))
+
+    def build(year: int) -> datetime | None:
+        try:
+            return datetime(year, month + 1, day, *wall, tzinfo=tz)
+        except ValueError:
+            return None
+
+    if match.group("year"):
+        return build(int(match.group("year")))
+
+    latest = local_now + _FUTURE_TOLERANCE
+    candidates = [
+        candidate
+        for year in range(local_now.year + 1, local_now.year - 2, -1)
+        if (candidate := build(year)) is not None and candidate <= latest
+    ]
+    if weekday is not None:
+        matching = [candidate for candidate in candidates if candidate.weekday() == weekday]
+        if matching:
+            return matching[0]
+    return candidates[0] if candidates else None
+
+
+def _parse_notice_datetime(
+    value: str | None, *, tz: tzinfo | None = None, now: datetime | None = None
+) -> datetime | None:
+    """Parse a notice timestamp: epoch/ISO/RFC 2822 first, then local display text."""
+    parsed = _parse_datetime(value)
+    if parsed is not None or not value:
+        return parsed
+    try:
+        return _parse_display_datetime(value, tz=tz or timezone.utc, now=now)
+    except (OverflowError, ValueError):
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class Notice:
     """A ParentSquare school alert or secure document notice."""
@@ -51,6 +177,26 @@ class Notice:
     school_id: int
     school_name: str
     summary: str | None = None
+    # Every school the notice was posted to; filled when copies are merged.
+    school_ids: tuple[int, ...] = ()
+    school_names: tuple[str, ...] = ()
+
+
+def notice_key(notice: Notice) -> str:
+    """Return a school-independent key for one notice's content.
+
+    A district-wide alert appears once per school, sometimes with a different
+    page ID per school, so notices are matched by type, title and date. The
+    parsed time is preferred over the display text, which can change between
+    polls (for example from "Today at ..." to "Monday, Dec 14 at ...").
+    """
+    if notice.published_at is not None:
+        when = notice.published_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    else:
+        when = " ".join((notice.date_text or "").split()).casefold()
+    title = " ".join(notice.title.split()).casefold()
+    raw = f"{notice.notice_type}|{title}|{when}"
+    return f"{notice.notice_type}_{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _clean_text(raw: str | None) -> str:
@@ -195,7 +341,7 @@ def _extract_notice_summary(box: Tag) -> str | None:
 
 
 def _notice_id(
-    box: Tag, href: str | None, school_id: int, notice_type: str, title: str, date_text: str | None
+    box: Tag, href: str | None, notice_type: str, title: str, date_text: str | None
 ) -> str:
     box_id = str(box.get("id") or "")
     box_match = re.match(r"notice_(.+)", box_id)
@@ -205,7 +351,8 @@ def _notice_id(
         href_match = re.search(r"/(?:notices|feeds)/(\w+)", href)
         if href_match:
             return href_match.group(1)
-    raw = f"{school_id}|{notice_type}|{title}|{date_text or ''}"
+    # No school ID here: the same alert posted to several schools shares one ID.
+    raw = f"{notice_type}|{title}|{date_text or ''}"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
     return f"notice_{digest}"
 
@@ -215,8 +362,14 @@ def parse_notices(
     *,
     base_url: str,
     school: School,
+    tz: tzinfo | None = None,
+    now: datetime | None = None,
 ) -> list[Notice]:
-    """Parse ``/schools/{id}/notices`` HTML into typed ``Notice`` records."""
+    """Parse ``/schools/{id}/notices`` HTML into typed ``Notice`` records.
+
+    Display dates without a UTC offset are read as wall-clock times in ``tz``
+    (UTC when not given); ``now`` is used to infer a missing year.
+    """
     soup = BeautifulSoup(html, "html.parser")
     notices: list[Notice] = []
     for box in soup.find_all("div", class_="ps-box"):
@@ -252,9 +405,9 @@ def parse_notices(
                         continue
                     date_text = text
                     break
-        published_at = _parse_datetime(timestamp or date_text)
+        published_at = _parse_notice_datetime(timestamp or date_text, tz=tz, now=now)
         summary = _extract_notice_summary(box)
-        notice_id = _notice_id(box, href, school.id, notice_type, title, date_text)
+        notice_id = _notice_id(box, href, notice_type, title, date_text)
 
         notices.append(
             Notice(
@@ -267,6 +420,8 @@ def parse_notices(
                 school_id=school.id,
                 school_name=school.name,
                 summary=summary,
+                school_ids=(school.id,),
+                school_names=(school.name,),
             )
         )
     return notices

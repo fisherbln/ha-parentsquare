@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 
 from parentsquare import Group, Post, School
 
 from .const import CONF_GROUP_KEYS, CONF_INCLUDE_UNASSIGNED_GROUPS, CONF_SCHOOL_IDS
+from .parsers import Notice, notice_key
 
 
 def selected_schools(schools: Iterable[School], options: Mapping[str, object]) -> list[School]:
@@ -59,3 +61,31 @@ def merge_posts(*post_lists: Iterable[Post]) -> list[Post]:
                 # Keep the richer group source metadata when it is available.
                 merged[index] = post
     return merged
+
+
+def merge_notices(notices: Iterable[Notice]) -> list[Notice]:
+    """Merge copies of one notice posted to several schools into one record.
+
+    Copies are matched by ``notice_key`` (type, title and date), whatever their
+    page IDs. The first copy is kept, so ``school_id``/``school_name`` name the
+    first school; ``school_ids``/``school_names`` list every school.
+    """
+    merged: dict[str, Notice] = {}
+    for notice in notices:
+        key = notice_key(notice)
+        existing = merged.get(key)
+        ids = notice.school_ids or (notice.school_id,)
+        names = notice.school_names or (notice.school_name,)
+        if existing is None:
+            merged[key] = replace(notice, school_ids=ids, school_names=names)
+            continue
+        school_ids = list(existing.school_ids)
+        school_names = list(existing.school_names)
+        for school_id, school_name in zip(ids, names, strict=False):
+            if school_id not in school_ids:
+                school_ids.append(school_id)
+                school_names.append(school_name)
+        merged[key] = replace(
+            existing, school_ids=tuple(school_ids), school_names=tuple(school_names)
+        )
+    return list(merged.values())

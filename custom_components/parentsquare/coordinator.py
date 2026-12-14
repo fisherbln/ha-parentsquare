@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.util import dt as dt_util
 from parentsquare import (
     AccessDeniedError,
     AuthenticationError,
@@ -35,9 +36,9 @@ from .const import (
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
 )
-from .history import PostHistory
+from .history import NoticeTracker, PostHistory
 from .parsers import Notice
-from .selection import merge_posts, selected_groups, selected_schools
+from .selection import merge_notices, merge_posts, selected_groups, selected_schools
 
 LOGGER = logging.getLogger(__name__)
 
@@ -75,8 +76,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
         self._saved_cookies: dict[str, str] = {}
         self._history = PostHistory()
         self._baseline_complete = False
-        self._notice_history = PostHistory()
-        self._notice_baseline_complete = False
+        self._notices = NoticeTracker()
         self._cached_groups: tuple[Group, ...] | None = None
         self._cached_group_school_ids: tuple[int, ...] = ()
         self._groups_fetched_at: float | None = None
@@ -115,7 +115,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
 
     @property
     def notice_history_count(self) -> int:
-        return len(self._notice_history.post_ids)
+        return len(self._notices.keys)
 
     @property
     def groups_cached(self) -> bool:
@@ -126,8 +126,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
         if isinstance(stored, dict):
             self._history = PostHistory(stored.get("post_ids", []))
             self._baseline_complete = bool(stored.get("baseline_complete", False))
-            self._notice_history = PostHistory(stored.get("notice_ids", []))
-            self._notice_baseline_complete = bool(stored.get("notice_baseline_complete", False))
+            self._notices = NoticeTracker.from_store(stored)
         stored_session = await self._session_store.async_load()
         if isinstance(stored_session, dict):
             raw_cookies = stored_session.get("cookies")
@@ -178,12 +177,16 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
         return discovered_groups
 
     async def _async_fetch_notices(self, schools: list[School]) -> list[Notice]:
-        """Fetch alerts and document notices across selected schools."""
+        """Fetch alerts and document notices across selected schools.
+
+        The same notice posted to several schools is merged into one record.
+        """
         notices: list[Notice] = []
-        seen_ids: set[str] = set()
+        now = dt_util.now()
+        tz = dt_util.get_default_time_zone()
         for school in schools:
             try:
-                school_notices = await self.client.fetch_notices(school)
+                notices.extend(await self.client.fetch_notices(school, tz=tz, now=now))
             except (MFARequired, AuthenticationError, RateLimitError):
                 raise
             except (AccessDeniedError, Exception):
@@ -193,11 +196,7 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
                     exc_info=True,
                 )
                 continue
-            for notice in school_notices:
-                if notice.id not in seen_ids:
-                    seen_ids.add(notice.id)
-                    notices.append(notice)
-        return notices
+        return merge_notices(notices)
 
     async def _async_update_data(self) -> ParentSquareData:
         try:
@@ -254,21 +253,13 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
             new_ids = set(self._history.add(post_ids))
             new_posts = [post for post in posts if post.id in new_ids]
 
-        notice_ids = [notice.id for notice in notices]
-        if not self._notice_baseline_complete:
-            self._notice_history.add(notice_ids)
-            new_notices: list[Notice] = []
-            self._notice_baseline_complete = True
-        else:
-            new_notice_ids = set(self._notice_history.add(notice_ids))
-            new_notices = [notice for notice in notices if notice.id in new_notice_ids]
+        new_notices = self._notices.update(notices)
 
         await self._store.async_save(
             {
                 "post_ids": self._history.post_ids,
                 "baseline_complete": self._baseline_complete,
-                "notice_ids": self._notice_history.post_ids,
-                "notice_baseline_complete": self._notice_baseline_complete,
+                **self._notices.store_data(),
             }
         )
         current_cookies = self.client.export_cookies()

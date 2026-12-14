@@ -34,6 +34,8 @@ def notice_event_attributes(notice: Notice) -> dict[str, Any]:
         "source_url": notice.source_url,
         "school_id": notice.school_id,
         "school_name": notice.school_name,
+        "school_ids": list(notice.school_ids or (notice.school_id,)),
+        "school_names": list(notice.school_names or (notice.school_name,)),
     }
 
 
