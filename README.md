@@ -77,3 +77,14 @@ The integration makes cloud requests on a roughly 15-minute schedule (with group
 Run the test and quality commands from the repository root (`uv run pytest`, `uv run ruff check custom_components tests`, `uv run ruff format --check custom_components tests`, `uv run pyrefly check`). The CI job uses Home Assistant's current Python runtime (`3.14.2`) and exercises the integration against the pinned Home Assistant release. Tagged releases package the HACS component and publish it as a GitHub release artifact.
 
 See [docs/releasing.md](docs/releasing.md) for the tag and HACS artifact flow.
+
+## Credits
+
+- This repository is a fork of
+  [joebeeson/ha-parentsquare](https://github.com/joebeeson/ha-parentsquare) by
+  Joe Beeson (MIT), which is built on his
+  [parentsquare-client](https://github.com/joebeeson/parentsquare-client)
+  library.
+- The school notices parser and the ParentSquare page paths are adapted from
+  [thehesiod/psquare-mcp](https://github.com/thehesiod/psquare-mcp) by
+  Alexander Mohr (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

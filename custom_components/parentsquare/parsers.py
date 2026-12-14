@@ -1,4 +1,10 @@
-"""HTML parsers for ParentSquare feeds and school notices."""
+"""HTML parsers for ParentSquare feeds and school notices.
+
+``parse_notices`` is adapted from the notices parser in psquare-mcp
+(https://github.com/thehesiod/psquare-mcp), Copyright (c) 2026 Alexander Mohr,
+MIT License, and ``parse_feed_posts`` follows the page selectors of its feed
+parser. See THIRD_PARTY_NOTICES.md.
+"""
 
 from __future__ import annotations
 
