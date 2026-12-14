@@ -7,7 +7,14 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import callback
 from homeassistant.helpers import selector
-from parentsquare import AsyncParentSquareClient, AuthenticationError, MFARequired, Student
+from parentsquare import (
+    AccessDeniedError,
+    AsyncParentSquareClient,
+    AuthenticationError,
+    MFARequired,
+    RateLimitError,
+    Student,
+)
 
 from .const import (
     CONF_GROUP_KEYS,
@@ -19,6 +26,21 @@ from .const import (
 from .selection import group_key
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _error_key(err: Exception, step: str) -> str:
+    """Log why a setup step failed and pick the form error to show."""
+    if isinstance(err, AuthenticationError):
+        LOGGER.warning("ParentSquare %s was rejected: %s", step, err)
+        return "invalid_auth"
+    if isinstance(err, RateLimitError):
+        LOGGER.warning("ParentSquare rate limited the %s: %s", step, err)
+        return "rate_limited"
+    if isinstance(err, AccessDeniedError):
+        LOGGER.warning("ParentSquare refused the %s: %s", step, err)
+        return "access_denied"
+    LOGGER.exception("ParentSquare %s failed", step)
+    return "cannot_connect"
 
 
 class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -47,16 +69,15 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._client = AsyncParentSquareClient(username, password)
             try:
                 await self._client.ensure_authenticated()
-                await self._client.discover_account()
             except MFARequired as err:
                 self._mfa_hint = err.contact_hint
                 return await self.async_step_mfa()
-            except AuthenticationError:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                errors["base"] = "cannot_connect"
+            except Exception as err:  # noqa: BLE001 - mapped to a form error below
+                errors["base"] = _error_key(err, "sign-in")
             else:
-                return await self._async_create_or_update_entry()
+                errors = await self._async_discover(errors)
+                if not errors:
+                    return await self._async_create_or_update_entry()
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(  # pyrefly: ignore [bad-argument-type]
@@ -73,13 +94,12 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None and self._client is not None:
             try:
                 await self._client.submit_mfa_code(user_input["code"])
-                await self._client.discover_account()
-            except AuthenticationError:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                errors["base"] = "cannot_connect"
+            except Exception as err:  # noqa: BLE001 - mapped to a form error below
+                errors["base"] = _error_key(err, "verification code")
             else:
-                return await self._async_create_or_update_entry()
+                errors = await self._async_discover(errors)
+                if not errors:
+                    return await self._async_create_or_update_entry()
         description = f"A code was sent to {self._mfa_hint}" if self._mfa_hint else None
         return self.async_show_form(
             step_id="mfa",
@@ -87,6 +107,21 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Required("code"): str}),  # pyrefly: ignore [bad-argument-type]
             errors=errors,
         )
+
+    async def _async_discover(self, errors: dict[str, str]) -> dict[str, str]:
+        """Read the account after sign-in, reporting a failure separately from sign-in."""
+        assert self._client is not None
+        try:
+            await self._client.discover_account()
+        except AuthenticationError as err:
+            if "did not expose any schools" in str(err):
+                LOGGER.warning("ParentSquare sign-in worked but no schools were found: %s", err)
+                errors["base"] = "no_schools"
+            else:
+                errors["base"] = _error_key(err, "account discovery")
+        except Exception as err:  # noqa: BLE001 - mapped to a form error
+            errors["base"] = _error_key(err, "account discovery")
+        return errors
 
     async def async_step_reauth(self, user_input=None) -> ConfigFlowResult:
         self._reauth_entry = self._get_reauth_entry()

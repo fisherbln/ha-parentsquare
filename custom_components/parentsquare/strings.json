@@ -18,8 +18,11 @@
       }
     },
     "error": {
-      "invalid_auth": "ParentSquare rejected the sign-in or verification code.",
-      "cannot_connect": "Unable to connect to ParentSquare."
+      "invalid_auth": "ParentSquare rejected the email, password or verification code.",
+      "cannot_connect": "Unable to connect to ParentSquare. The Home Assistant log has the details.",
+      "no_schools": "Signed in, but no schools were found on your ParentSquare home page. The Home Assistant log has the details.",
+      "rate_limited": "ParentSquare asked to slow down. Wait a few minutes and try again.",
+      "access_denied": "ParentSquare refused the request. The Home Assistant log has the details."
     },
     "abort": {
       "already_configured": "This ParentSquare account is already configured."
