@@ -18,8 +18,11 @@
       }
     },
     "error": {
-      "invalid_auth": "ParentSquare rejected the sign-in or verification code.",
-      "cannot_connect": "Unable to connect to ParentSquare."
+      "invalid_auth": "ParentSquare rejected the email, password or verification code.",
+      "cannot_connect": "Unable to connect to ParentSquare. The Home Assistant log has the details.",
+      "no_schools": "Signed in, but no schools were found on your ParentSquare home page. The Home Assistant log has the details.",
+      "rate_limited": "ParentSquare asked to slow down. Wait a few minutes and try again.",
+      "access_denied": "ParentSquare refused the request. The Home Assistant log has the details."
     },
     "abort": {
       "already_configured": "This ParentSquare account is already configured."
@@ -29,10 +32,11 @@
     "step": {
       "init": {
         "title": "ParentSquare sources",
-        "description": "Choose which schools and optional group feeds Home Assistant should expose.",
+        "description": "Choose which schools and group feeds Home Assistant should expose. Groups linked to students are selected by default; enable unassigned groups when you want the complete group catalog.",
         "data": {
           "school_ids": "Schools",
           "include_combined_calendar": "Include the combined all-schools calendar",
+          "include_unassigned_groups": "Include groups without linked students",
           "group_keys": "Group feeds"
         }
       }
@@ -40,6 +44,8 @@
     "error": {
       "invalid_auth": "ParentSquare rejected the stored sign-in.",
       "cannot_connect": "Unable to discover ParentSquare schools and groups.",
+      "rate_limited": "ParentSquare asked to slow down. Wait a few minutes and try again.",
+      "access_denied": "ParentSquare refused the request. The Home Assistant log has the details.",
       "no_school": "Select at least one school."
     }
   }

@@ -11,10 +11,18 @@ from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
-from parentsquare import AccessDeniedError, AsyncParentSquareClient, AuthenticationError
+from parentsquare import (
+    AccessDeniedError,
+    AsyncParentSquareClient,
+    AuthenticationError,
+    Group,
+    Post,
+    School,
+)
 from yarl import URL
 
 from .const import SESSION_STORAGE_KEY_PREFIX
+from .parsers import Notice, parse_feed_posts, parse_notices
 
 LOGGER = logging.getLogger(__name__)
 
@@ -180,3 +188,56 @@ class ParentSquareClient(AsyncParentSquareClient):
             path = parsed.path or "/"
             return f"{path}?{parsed.query}" if parsed.query else path
         return None
+
+    async def fetch_posts(self, school: School | int, *, pages: int = 1) -> list[Post]:
+        """Fetch a school feed using the enclosing-card post parser."""
+        school_obj = school if isinstance(school, School) else School(school, f"School {school}")
+        results: list[Post] = []
+        for page in range(1, max(1, pages) + 1):
+            response = await self._authenticated_get(
+                f"/schools/{school_obj.id}/feeds", params={"page": page}
+            )
+            page_posts = parse_feed_posts(
+                response.text,
+                base_url=self.base_url,
+                school=school_obj,
+            )
+            results.extend(page_posts)
+            if not page_posts:
+                break
+        return results
+
+    async def fetch_group_posts(
+        self, school: School | int, group: Group | int, *, pages: int = 1
+    ) -> list[Post]:
+        """Fetch a group feed using the enclosing-card post parser."""
+        school_obj = school if isinstance(school, School) else School(school, f"School {school}")
+        group_id = group.id if isinstance(group, Group) else group
+        group_name = group.name if isinstance(group, Group) else None
+        results: list[Post] = []
+        for page in range(1, max(1, pages) + 1):
+            response = await self._authenticated_get(
+                f"/schools/{school_obj.id}/groups/{group_id}/feeds",
+                params={"page": page},
+            )
+            page_posts = parse_feed_posts(
+                response.text,
+                base_url=self.base_url,
+                school=school_obj,
+                group_id=group_id,
+                group_name=group_name,
+            )
+            results.extend(page_posts)
+            if not page_posts:
+                break
+        return results
+
+    async def fetch_notices(self, school: School | int) -> list[Notice]:
+        """Fetch alerts and secure document notices for a school."""
+        school_obj = school if isinstance(school, School) else School(school, f"School {school}")
+        response = await self._authenticated_get(f"/schools/{school_obj.id}/notices")
+        return parse_notices(
+            response.text,
+            base_url=self.base_url,
+            school=school_obj,
+        )

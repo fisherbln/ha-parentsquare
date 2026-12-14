@@ -5,6 +5,8 @@ from typing import Any
 
 from parentsquare import CalendarEvent, Post
 
+from .parsers import Notice
+
 
 def post_event_attributes(post: Post) -> dict[str, Any]:
     """Return the deliberately small, privacy-conscious event payload."""
@@ -18,6 +20,20 @@ def post_event_attributes(post: Post) -> dict[str, Any]:
         "school_name": post.school_name,
         "group_id": post.group_id,
         "group_name": post.group_name,
+    }
+
+
+def notice_event_attributes(notice: Notice) -> dict[str, Any]:
+    """Return a small, privacy-conscious notice/alert event payload."""
+    return {
+        "id": notice.id,
+        "title": notice.title,
+        "notice_type": notice.notice_type,
+        "published_at": notice.published_at.isoformat() if notice.published_at else None,
+        "date_text": notice.date_text,
+        "source_url": notice.source_url,
+        "school_id": notice.school_id,
+        "school_name": notice.school_name,
     }
 
 

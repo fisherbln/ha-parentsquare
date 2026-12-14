@@ -4,17 +4,33 @@ from datetime import datetime, timezone
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from parentsquare import Post
 
-from .const import DOMAIN
-from .coordinator import ParentSquareCoordinator
-from .helpers import post_event_attributes
+from .coordinator import ParentSquareConfigEntry, ParentSquareCoordinator
+from .helpers import notice_event_attributes, post_event_attributes
+from .parsers import Notice
 
 _RECENT_POST_LIMIT = 20
+_RECENT_ALERT_LIMIT = 10
+_STATE_MAX_LENGTH = 255
+
+
+def _truncate_state(value: str | None, *, limit: int = _STATE_MAX_LENGTH) -> str | None:
+    """Collapse whitespace and cap sensor state strings at Home Assistant's 255-char limit."""
+    collapsed = " ".join((value or "").split())
+    if not collapsed:
+        return None
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 1] + "…"
+
+
+def _post_display_title(post: Post) -> str | None:
+    """Return a bounded sensor state for a post, falling back to its summary."""
+    return _truncate_state(post.title or post.summary)
 
 
 def _post_sort_key(post: Post) -> datetime:
@@ -33,16 +49,29 @@ def _post_record(post: Post, *, include_excerpt: bool = False) -> dict[str, Any]
     return record
 
 
+def _notice_sort_key(notice: Notice) -> datetime:
+    return notice.published_at or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _notice_record(notice: Notice, *, include_excerpt: bool = False) -> dict[str, Any]:
+    record = notice_event_attributes(notice)
+    if include_excerpt and notice.summary:
+        excerpt = " ".join(notice.summary.split())
+        record["excerpt"] = excerpt[:240] + ("…" if len(excerpt) > 240 else "")
+    return record
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: ParentSquareConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list[SensorEntity] = [
         ParentSquareLatestPostSensor(coordinator, entry),
         ParentSquarePostCountSensor(coordinator, entry),
         ParentSquareRecentPostsSensor(coordinator, entry),
+        ParentSquareLatestAlertSensor(coordinator, entry),
     ]
     for school in coordinator.data.schools:
         entities.extend(
@@ -98,8 +127,11 @@ class ParentSquareLatestPostSensor(CoordinatorEntity[ParentSquareCoordinator], S
     _attr_name = "Latest post"
     _attr_icon = "mdi:message-text-outline"
 
-    def __init__(self, coordinator: ParentSquareCoordinator, entry: ConfigEntry) -> None:
+    def __init__(
+        self, coordinator: ParentSquareCoordinator, entry: ParentSquareConfigEntry
+    ) -> None:
         super().__init__(coordinator)
+        self._attr_device_info = coordinator.device_info
         self._attr_unique_id = f"{entry.entry_id}_latest_post"
 
     @property
@@ -109,7 +141,7 @@ class ParentSquareLatestPostSensor(CoordinatorEntity[ParentSquareCoordinator], S
     @property
     def native_value(self) -> str | None:
         latest = self._latest
-        return latest.title or None if latest else None
+        return _post_display_title(latest) if latest else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -122,8 +154,11 @@ class ParentSquarePostCountSensor(CoordinatorEntity[ParentSquareCoordinator], Se
     _attr_name = "Recent post count"
     _attr_icon = "mdi:counter"
 
-    def __init__(self, coordinator: ParentSquareCoordinator, entry: ConfigEntry) -> None:
+    def __init__(
+        self, coordinator: ParentSquareCoordinator, entry: ParentSquareConfigEntry
+    ) -> None:
         super().__init__(coordinator)
+        self._attr_device_info = coordinator.device_info
         self._attr_unique_id = f"{entry.entry_id}_recent_post_count"
 
     @property
@@ -138,8 +173,11 @@ class ParentSquareRecentPostsSensor(CoordinatorEntity[ParentSquareCoordinator], 
     _attr_name = "Recent posts"
     _attr_icon = "mdi:message-text-multiple-outline"
 
-    def __init__(self, coordinator: ParentSquareCoordinator, entry: ConfigEntry) -> None:
+    def __init__(
+        self, coordinator: ParentSquareCoordinator, entry: ParentSquareConfigEntry
+    ) -> None:
         super().__init__(coordinator)
+        self._attr_device_info = coordinator.device_info
         self._attr_unique_id = f"{entry.entry_id}_recent_posts"
 
     @property
@@ -162,13 +200,60 @@ class ParentSquareRecentPostsSensor(CoordinatorEntity[ParentSquareCoordinator], 
         }
 
 
+class ParentSquareLatestAlertSensor(CoordinatorEntity[ParentSquareCoordinator], SensorEntity):
+    """Latest ParentSquare school alert with a bounded history of recent alerts."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Latest alert"
+    _attr_icon = "mdi:alert-outline"
+
+    def __init__(
+        self, coordinator: ParentSquareCoordinator, entry: ParentSquareConfigEntry
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_device_info = coordinator.device_info
+        self._attr_unique_id = f"{entry.entry_id}_latest_alert"
+
+    @property
+    def _ordered_alerts(self) -> list[Notice]:
+        if not self.coordinator.data:
+            return []
+        alerts = [
+            notice for notice in self.coordinator.data.notices if notice.notice_type == "alert"
+        ]
+        if any(alert.published_at is not None for alert in alerts):
+            return sorted(alerts, key=_notice_sort_key, reverse=True)
+        return alerts
+
+    @property
+    def native_value(self) -> str | None:
+        alerts = self._ordered_alerts
+        if not alerts:
+            return None
+        latest = alerts[0]
+        return _truncate_state(latest.title or latest.summary)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        if not self.coordinator.data:
+            return {"alert_count": 0, "notice_count": 0, "alerts": []}
+        alerts = self._ordered_alerts
+        attrs: dict[str, Any] = _notice_record(alerts[0]) if alerts else {}
+        attrs["alert_count"] = len(alerts)
+        attrs["notice_count"] = len(self.coordinator.data.notices)
+        attrs["alerts"] = [
+            _notice_record(alert, include_excerpt=True) for alert in alerts[:_RECENT_ALERT_LIMIT]
+        ]
+        return attrs
+
+
 class _ParentSquareSourceSensor(CoordinatorEntity[ParentSquareCoordinator], SensorEntity):
     _attr_has_entity_name = True
 
     def __init__(
         self,
         coordinator: ParentSquareCoordinator,
-        entry: ConfigEntry,
+        entry: ParentSquareConfigEntry,
         *,
         source_kind: str,
         source_id: str,
@@ -183,6 +268,7 @@ class _ParentSquareSourceSensor(CoordinatorEntity[ParentSquareCoordinator], Sens
         self._school_id = school_id
         self._group_id = group_id
         self._student_ids = student_ids
+        self._attr_device_info = coordinator.device_info
         self._attr_name = f"{source_name} {self._name_suffix}"
         self._attr_unique_id = f"{entry.entry_id}_{source_kind}_{source_id}_{self._unique_suffix}"
 
@@ -238,7 +324,7 @@ class ParentSquareSourceLatestSensor(_ParentSquareSourceSensor):
     @property
     def native_value(self) -> str | None:
         latest = _latest_post(self._posts)
-        return latest.title or None if latest else None
+        return _post_display_title(latest) if latest else None
 
 
 class ParentSquareSourceCountSensor(_ParentSquareSourceSensor):

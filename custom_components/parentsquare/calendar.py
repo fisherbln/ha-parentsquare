@@ -3,23 +3,21 @@ from __future__ import annotations
 from datetime import datetime
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
-from .coordinator import ParentSquareCoordinator
+from .coordinator import ParentSquareConfigEntry, ParentSquareCoordinator
 from .helpers import as_local_datetime, overlaps
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: ParentSquareConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list[ParentSquareCalendar] = []
     if coordinator.include_combined_calendar:
         entities.append(ParentSquareCalendar(coordinator, entry))
@@ -38,13 +36,14 @@ class ParentSquareCalendar(CoordinatorEntity[ParentSquareCoordinator], CalendarE
     def __init__(
         self,
         coordinator: ParentSquareCoordinator,
-        entry: ConfigEntry,
+        entry: ParentSquareConfigEntry,
         *,
         school_id: int | None = None,
         school_name: str | None = None,
     ) -> None:
         super().__init__(coordinator)
         self._school_id = school_id
+        self._attr_device_info = coordinator.device_info
         self._attr_name = f"{school_name} Calendar" if school_name else "Calendar"
         self._attr_unique_id = (
             f"{entry.entry_id}_calendar_school_{school_id}"

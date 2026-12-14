@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from parentsquare import AccessDeniedError, AuthenticationError
+from parentsquare import AccessDeniedError, AuthenticationError, Group, School
 
 from custom_components.parentsquare.api import ParentSquareClient, session_store_key
 
@@ -192,3 +192,57 @@ def test_session_store_key_normalizes_and_hashes_username() -> None:
     assert key_a.startswith("parentsquare.session.")
     assert "alice" not in key_a
     assert "example" not in key_a
+
+
+def test_fetch_posts_group_posts_and_notices_use_updated_parsers() -> None:
+    async def run() -> None:
+        client = ParentSquareClient("parent@example.test", "secret")
+        try:
+            feed_html = """
+            <div id="feeds-list">
+              <div class="ps-box">
+                <div class="feed-title"><span role="heading">Hello Families</span></div>
+                <div class="feed-metadata"><a class="user-name">Ms. Smith</a></div>
+                <div id="feed_77"><div class="description">Welcome! Read More</div></div>
+              </div>
+            </div>
+            """
+            notices_html = """
+            <div class="ps-box notice-type-alert">
+              <div class="feed-title"><span class="notice-title"><a href="/feeds/88">Alert: Early Dismissal</a></span></div>
+              <div class="tab-content"><div class="tab-pane active">Dismissing at 1 PM.</div></div>
+            </div>
+            """
+
+            async def fake_get(path: str, **kwargs: Any) -> _FakeResponse:
+                if path.endswith("/notices"):
+                    return _FakeResponse(
+                        200, f"https://www.parentsquare.com{path}", text=notices_html
+                    )
+                return _FakeResponse(200, f"https://www.parentsquare.com{path}", text=feed_html)
+
+            client._authenticated_get = fake_get  # type: ignore[method-assign]
+
+            school = School(10, "School A")
+            group = Group(20, "Bus Route 1", 10, "School A")
+
+            school_posts = await client.fetch_posts(school)
+            assert len(school_posts) == 1
+            assert school_posts[0].title == "Hello Families"
+            assert school_posts[0].author == "Ms. Smith"
+            assert school_posts[0].summary == "Welcome!"
+
+            group_posts = await client.fetch_group_posts(school, group)
+            assert len(group_posts) == 1
+            assert group_posts[0].group_id == 20
+            assert group_posts[0].group_name == "Bus Route 1"
+
+            notices = await client.fetch_notices(school)
+            assert len(notices) == 1
+            assert notices[0].id == "88"
+            assert notices[0].title == "Early Dismissal"
+            assert notices[0].notice_type == "alert"
+        finally:
+            await client.close()
+
+    asyncio.run(run())
