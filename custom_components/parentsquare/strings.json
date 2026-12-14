@@ -44,6 +44,8 @@
     "error": {
       "invalid_auth": "ParentSquare rejected the stored sign-in.",
       "cannot_connect": "Unable to discover ParentSquare schools and groups.",
+      "rate_limited": "ParentSquare asked to slow down. Wait a few minutes and try again.",
+      "access_denied": "ParentSquare refused the request. The Home Assistant log has the details.",
       "no_school": "Select at least one school."
     }
   }

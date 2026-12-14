@@ -5,8 +5,9 @@ import logging
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
+from homeassistant.helpers.storage import Store
 from parentsquare import (
     AccessDeniedError,
     AuthenticationError,
@@ -15,14 +16,15 @@ from parentsquare import (
     Student,
 )
 
+from .api import ParentSquareClient, session_store_key
 from .const import (
     CONF_GROUP_KEYS,
     CONF_INCLUDE_COMBINED_CALENDAR,
     CONF_INCLUDE_UNASSIGNED_GROUPS,
     CONF_SCHOOL_IDS,
     DOMAIN,
+    STORAGE_VERSION,
 )
-from .api import ParentSquareClient
 from .selection import group_key
 
 LOGGER = logging.getLogger(__name__)
@@ -41,6 +43,35 @@ def _error_key(err: Exception, step: str) -> str:
         return "access_denied"
     LOGGER.exception("ParentSquare %s failed", step)
     return "cannot_connect"
+
+
+def _session_store(hass: HomeAssistant, username: str) -> Store[dict[str, dict[str, str]]]:
+    """Return the Home Assistant Store holding persisted session cookies."""
+    return Store(hass, STORAGE_VERSION, session_store_key(username))
+
+
+async def _async_load_session_cookies(hass: HomeAssistant, username: str) -> dict[str, str]:
+    """Load persisted session cookies for an account, if present."""
+    stored = await _session_store(hass, username).async_load()
+    if not isinstance(stored, dict):
+        return {}
+    raw_cookies = stored.get("cookies")
+    if not isinstance(raw_cookies, dict):
+        return {}
+    return {
+        key: value
+        for key, value in raw_cookies.items()
+        if isinstance(key, str) and key and isinstance(value, str) and value
+    }
+
+
+async def _async_save_session_cookies(
+    hass: HomeAssistant, username: str, cookies: dict[str, str]
+) -> None:
+    """Persist non-empty session cookies for reuse by the coordinator and options flow."""
+    if not cookies:
+        return
+    await _session_store(hass, username).async_save({"cookies": dict(cookies)})
 
 
 class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -65,6 +96,7 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if self._reauth_entry is None:
                 await self.async_set_unique_id(username.casefold())
                 self._abort_if_unique_id_configured()
+            await self._async_close_client()
             self._credentials = {"username": username, "password": password}
             self._client = ParentSquareClient(username, password)
             try:
@@ -74,15 +106,22 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_mfa()
             except Exception as err:  # noqa: BLE001 - mapped to a form error below
                 errors["base"] = _error_key(err, "sign-in")
+                await self._async_close_client()
             else:
                 errors = await self._async_discover(errors)
                 if not errors:
                     return await self._async_create_or_update_entry()
+                await self._async_close_client()
+        username_key = (
+            vol.Required("username", default=self._reauth_entry.data.get("username", ""))
+            if self._reauth_entry is not None
+            else vol.Required("username")
+        )
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(  # pyrefly: ignore [bad-argument-type]
                 {
-                    vol.Required("username"): str,
+                    username_key: str,
                     vol.Required("password"): str,
                 }
             ),
@@ -127,9 +166,16 @@ class ParentSquareConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._reauth_entry = self._get_reauth_entry()
         return await self.async_step_user(user_input)
 
+    async def _async_close_client(self) -> None:
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+
     async def _async_create_or_update_entry(self) -> ConfigFlowResult:
         assert self._client is not None
-        await self._client.close()
+        cookies = self._client.export_cookies()
+        await _async_save_session_cookies(self.hass, self._credentials["username"], cookies)
+        await self._async_close_client()
         if self._reauth_entry is not None:
             return self.async_update_reload_and_abort(
                 self._reauth_entry,
@@ -171,10 +217,8 @@ class ParentSquareOptionsFlow(config_entries.OptionsFlowWithReload):
 
         try:
             await self._discover_sources()
-        except AuthenticationError:
-            errors["base"] = "invalid_auth"
-        except Exception:
-            errors["base"] = "cannot_connect"
+        except Exception as err:  # noqa: BLE001 - mapped to a form error below
+            errors["base"] = _error_key(err, "options discovery")
 
         options = [{"value": str(school.id), "label": school.name} for school in self._schools]
         include_unassigned = self.config_entry.options.get(CONF_INCLUDE_UNASSIGNED_GROUPS, False)
@@ -236,8 +280,12 @@ class ParentSquareOptionsFlow(config_entries.OptionsFlowWithReload):
         )
 
     async def _discover_sources(self) -> None:
+        username = self.config_entry.data["username"]
+        saved_cookies = await _async_load_session_cookies(self.hass, username)
         client = ParentSquareClient(
-            self.config_entry.data["username"], self.config_entry.data["password"]
+            username,
+            self.config_entry.data["password"],
+            cookies=saved_cookies,
         )
         try:
             await client.ensure_authenticated()
@@ -255,6 +303,9 @@ class ParentSquareOptionsFlow(config_entries.OptionsFlowWithReload):
                     # school selection usable if one school hides that page.
                     LOGGER.debug("Unable to discover groups for school %s", school.id)
             self._groups = groups
+            updated_cookies = client.export_cookies()
+            if updated_cookies and updated_cookies != saved_cookies:
+                await _async_save_session_cookies(self.hass, username, updated_cookies)
         finally:
             await client.close()
 

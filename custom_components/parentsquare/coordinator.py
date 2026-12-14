@@ -24,6 +24,7 @@ from parentsquare import (
     Student,
 )
 
+from .api import ParentSquareClient, session_store_key
 from .const import (
     CONF_INCLUDE_COMBINED_CALENDAR,
     DEFAULT_SCAN_INTERVAL,
@@ -31,7 +32,6 @@ from .const import (
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
 )
-from .api import ParentSquareClient
 from .history import PostHistory
 from .selection import merge_posts, selected_groups, selected_schools
 
@@ -59,6 +59,12 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
             STORAGE_VERSION,
             f"{STORAGE_KEY_PREFIX}.{entry.entry_id}",
         )
+        self._session_store: Store[dict[str, dict[str, str]]] = Store(
+            hass,
+            STORAGE_VERSION,
+            session_store_key(entry.data["username"]),
+        )
+        self._saved_cookies: dict[str, str] = {}
         self._history = PostHistory()
         self._baseline_complete = False
         super().__init__(
@@ -73,6 +79,17 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
         if isinstance(stored, dict):
             self._history = PostHistory(stored.get("post_ids", []))
             self._baseline_complete = bool(stored.get("baseline_complete", False))
+        stored_session = await self._session_store.async_load()
+        if isinstance(stored_session, dict):
+            raw_cookies = stored_session.get("cookies")
+            if isinstance(raw_cookies, dict):
+                self._saved_cookies = {
+                    key: value
+                    for key, value in raw_cookies.items()
+                    if isinstance(key, str) and key and isinstance(value, str) and value
+                }
+                if self._saved_cookies:
+                    self.client.load_cookies(self._saved_cookies)
         await self.async_config_entry_first_refresh()
 
     async def _async_update_data(self) -> ParentSquareData:
@@ -116,8 +133,12 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
             if err.retry_after is not None:
                 self.update_interval = timedelta(seconds=min(max(err.retry_after, 60), 6 * 60 * 60))
             raise UpdateFailed(str(err)) from err
+        except AccessDeniedError as err:
+            LOGGER.warning("ParentSquare refused the update: %s", err)
+            raise UpdateFailed(str(err)) from err
         except Exception as err:
-            raise UpdateFailed("Unable to read ParentSquare") from err
+            LOGGER.exception("ParentSquare update failed")
+            raise UpdateFailed(f"Unable to read ParentSquare: {err}") from err
 
         self.update_interval = DEFAULT_SCAN_INTERVAL
         post_ids = [post.id for post in posts]
@@ -134,6 +155,10 @@ class ParentSquareCoordinator(DataUpdateCoordinator[ParentSquareData]):
                 "baseline_complete": self._baseline_complete,
             }
         )
+        current_cookies = self.client.export_cookies()
+        if current_cookies and current_cookies != self._saved_cookies:
+            self._saved_cookies = current_cookies
+            await self._session_store.async_save({"cookies": current_cookies})
         return ParentSquareData(
             tuple(posts),
             tuple(events),

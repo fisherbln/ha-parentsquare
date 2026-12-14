@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, PLATFORMS
+from .api import session_store_key
+from .const import DOMAIN, PLATFORMS, STORAGE_KEY_PREFIX, STORAGE_VERSION
 from .coordinator import ParentSquareCoordinator
 
 
@@ -26,3 +28,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.data[DOMAIN]:
         hass.data.pop(DOMAIN)
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove stored post history and session cookies when an entry is deleted."""
+    await Store(hass, STORAGE_VERSION, f"{STORAGE_KEY_PREFIX}.{entry.entry_id}").async_remove()
+    username = entry.data.get("username")
+    if isinstance(username, str) and username.strip():
+        await Store(hass, STORAGE_VERSION, session_store_key(username)).async_remove()
