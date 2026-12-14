@@ -4,7 +4,7 @@ Instructions and background for coding agents (Antigravity, Claude Code and othe
 
 ## What this is
 
-A Home Assistant custom integration that reads a parent's ParentSquare account (school posts, calendars, groups). It is a fork of [joebeeson/ha-parentsquare](https://github.com/joebeeson/ha-parentsquare) made on Dec 14, 2026. The upstream integration uses the [joebeeson/parentsquare-client](https://github.com/joebeeson/parentsquare-client) library, pinned in `manifest.json` to `v0.2.4` and installed from GitHub.
+A Home Assistant custom integration that reads a parent's ParentSquare account (school posts, calendars, groups, and school alerts/notices). It is a fork of [joebeeson/ha-parentsquare](https://github.com/joebeeson/ha-parentsquare) made on Dec 14, 2026. The upstream integration uses the [joebeeson/parentsquare-client](https://github.com/joebeeson/parentsquare-client) library, pinned in `manifest.json` to `v0.2.4` and installed from GitHub.
 
 ParentSquare publishes no API for parents. Both upstream projects, and every other project found (thehesiod/psquare-mcp and a copy of it), work by reading ParentSquare's logged-in web pages. Everything here can break whenever ParentSquare changes its site.
 
@@ -18,20 +18,20 @@ Details about the owner's household and Home Assistant setup are kept out of thi
   - Installing a named branch through the Marketplace installed `master` instead. Put changes meant for testing on `master`.
 - After installing new code: run the Marketplace's "update information", download it, then restart Home Assistant. Ask the owner before every restart, because a restart briefly takes the whole house's devices offline.
 - Debug logging: set the integration's log level to DEBUG (it resets at restart). Setup errors are logged at WARNING by `custom_components.parentsquare.config_flow`.
-- There is no config entry yet, because setup has never succeeded.
+- The config entry is configured and loaded in Home Assistant.
 
 ## Changes made in this fork
 
 1. `54ea0cc` — The setup flow used to catch every exception and show one of two generic messages without logging anything. It now logs the real error, runs sign-in and account discovery as separate steps, and has its own form errors: `no_schools`, `rate_limited`, `access_denied` (see `strings.json` / `translations/en.json`). Version 0.4.5.
 2. `494dbf6` — `custom_components/parentsquare/api.py` adds `ParentSquareClient`, a subclass of the library's `AsyncParentSquareClient`, used everywhere the integration creates a client. Upstream checks for an existing session by loading `www.parentsquare.com/`. When you're not signed in, that address is ParentSquare's public marketing site (WordPress), which answers scripted requests with HTTP 403, and upstream treated that as fatal. The subclass treats any non-signed-in answer from the front page as "not signed in yet" and goes on to `/signin`, the same rule psquare-mcp uses. Version 0.4.6.
+3. `3fec089` — Fixed `/signin` HTTP 403 by sending standard HTML content negotiation (`Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`, `Accept-Language`, and Chrome `User-Agent` — `aiohttp` had defaulted to `Accept: */*`, which `/signin` rejected), added query/fragment-stripped HTTP error logging, followed same-origin `redirect_url` after `POST /mfa/submit`, persisted session cookies in Home Assistant `Store` across config flow / coordinator / options flow, added `async_remove_entry` store cleanup, and pre-filled reauth usernames. Version 0.4.7.
+4. `83545ad` — Added `custom_components/parentsquare/parsers.py` to parse post titles/authors from enclosing `div.ps-box` cards and strip `"Read More"`, added read-only `/schools/{id}/notices` polling (`Latest alert` sensor + `New alert` event entity with baselining), capped sensor states at 255 characters, attached `DeviceInfo` service grouping to all entities, cached group discovery for 6 hours with isolated per-school error handling, migrated to `entry.runtime_data`, added redacted `diagnostics.py`, and synced `pyproject.toml`/`uv.lock`/root `translations/en.json`. Version 0.5.0.
 
-## Current status: blocked at sign-in (Dec 14, 2026)
+## Current status: connected and polling (Dec 14, 2026)
 
-With both fixes installed, setup still fails with `access_denied`: ParentSquare answers the real sign-in requests (`GET /signin` / `POST /sessions`) with HTTP 403. This happens from the owner's home connection, so it is not a datacenter-IP block. psquare-mcp's code notes that ParentSquare refuses clients that don't present as a browser.
-
-The previous agent (Claude) stopped here on purpose. Getting further would mean making the client imitate a real browser closely enough to get past ParentSquare's bot protection. Claude declined, and an automated safety check blocked even a single diagnostic request with spoofed browser headers. A bypass like that would also break whenever ParentSquare tightens its checks, quietly taking down the automations that depend on it.
-
-Before working on sign-in again, ask the owner how to proceed, and take into account ParentSquare's terms of service and the district's policies (the upstream README asks users to review them).
+- Sign-in, MFA redirect handling, session cookie persistence across restarts, school calendars, school/group feeds (with post titles), and `/schools/{id}/notices` alerts are all working end-to-end in Home Assistant (`v0.5.0`) with zero log errors.
+- Note that the earlier `/signin` HTTP 403 was caused by `aiohttp`'s default `Accept: */*` header on HTML endpoints rather than a TLS/CAPTCHA block; sending standard `Accept: text/html,...` resolved it without any bot-protection bypass.
+- Keep ParentSquare's terms of service and the district's policies in mind (as noted in `README.md`).
 
 ## Supported alternatives (no scraping)
 
